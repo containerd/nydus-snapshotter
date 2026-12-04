@@ -12,8 +12,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,6 +24,7 @@ import (
 	"github.com/containerd/nydus-snapshotter/config"
 	"github.com/containerd/nydus-snapshotter/config/daemonconfig"
 	"github.com/containerd/nydus-snapshotter/pkg/auth"
+	"github.com/containerd/nydus-snapshotter/pkg/metrics/tool"
 	"github.com/containerd/nydus-snapshotter/pkg/rafs"
 )
 
@@ -201,4 +205,168 @@ func TestCleanupOrphanedRafsConfigs(t *testing.T) {
 	assert.DirExists(t, filepath.Join(configDir, "active"))
 	assert.NoDirExists(t, filepath.Join(configDir, "orphan"))
 	assert.DirExists(t, otherDir)
+}
+
+func TestTerminateOnlySignalsTheRecordedProcess(t *testing.T) {
+	startVictim := func(t *testing.T) *exec.Cmd {
+		cmd := exec.Command("sleep", "60")
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		})
+		return cmd
+	}
+	alive := func(pid int) bool {
+		state, err := tool.GetProcessRunningState(pid)
+		return err == nil && state != "Z"
+	}
+
+	t.Run("mismatched start time is not signaled", func(t *testing.T) {
+		cmd := startVictim(t)
+		d := &Daemon{States: ConfigState{ID: "d1"}}
+		d.RecordProcess(cmd.Process.Pid)
+		require.NotZero(t, d.States.ProcessStartTime)
+		// A record whose PID has been recycled by another process: same PID,
+		// different start time.
+		d.States.ProcessStartTime++
+
+		require.NoError(t, d.Terminate())
+		assert.True(t, alive(cmd.Process.Pid))
+	})
+
+	t.Run("record without start time keeps the pre-check behavior", func(t *testing.T) {
+		cmd := startVictim(t)
+		d := &Daemon{States: ConfigState{
+			ID:        "d2",
+			ProcessID: cmd.Process.Pid,
+		}}
+
+		require.NoError(t, d.Terminate())
+		_, err := cmd.Process.Wait()
+		require.NoError(t, err)
+		assert.False(t, alive(cmd.Process.Pid))
+	})
+
+	t.Run("recorded process is signaled", func(t *testing.T) {
+		cmd := startVictim(t)
+		d := &Daemon{States: ConfigState{ID: "d3"}}
+		d.RecordProcess(cmd.Process.Pid)
+
+		require.NoError(t, d.Terminate())
+		_, err := cmd.Process.Wait()
+		require.NoError(t, err)
+		assert.False(t, alive(cmd.Process.Pid))
+	})
+}
+
+func TestRecordProcessResetsStaleStartTime(t *testing.T) {
+	cmd := exec.Command("sleep", "60")
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+
+	d := &Daemon{States: ConfigState{ID: "d4"}}
+	d.RecordProcess(cmd.Process.Pid)
+	require.NotZero(t, d.States.ProcessStartTime)
+
+	// Restart/failover reuses the same Daemon: recording a process whose
+	// start time cannot be read must clear the previously recorded start
+	// time, or IsRecordedProcess would compare the new PID against the
+	// stale value and Terminate would permanently skip this daemon.
+	gone := exec.Command("true")
+	require.NoError(t, gone.Start())
+	require.NoError(t, gone.Wait())
+	d.RecordProcess(gone.Process.Pid)
+
+	assert.Equal(t, gone.Process.Pid, d.States.ProcessID)
+	assert.Zero(t, d.States.ProcessStartTime)
+	pid, ok := d.VerifiedPid()
+	assert.True(t, ok)
+	assert.Equal(t, gone.Process.Pid, pid)
+}
+
+func TestWaitForExitOnlyWaitsForRecordedProcess(t *testing.T) {
+	t.Run("mismatched start time is not waited on", func(t *testing.T) {
+		cmd := exec.Command("sleep", "60")
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		})
+
+		d := &Daemon{States: ConfigState{ID: "d5"}}
+		d.RecordProcess(cmd.Process.Pid)
+		require.NotZero(t, d.States.ProcessStartTime)
+		d.States.ProcessStartTime++
+
+		done := make(chan error, 1)
+		go func() {
+			done <- d.WaitForExit()
+		}()
+
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("WaitForExit blocked on a child process with mismatched start time")
+		}
+
+		state, err := tool.GetProcessRunningState(cmd.Process.Pid)
+		require.NoError(t, err)
+		assert.NotEqual(t, "Z", state)
+	})
+
+	t.Run("unreaped zombie of recorded process is reaped", func(t *testing.T) {
+		cmd := exec.Command("sleep", "60")
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		})
+
+		d := &Daemon{States: ConfigState{ID: "d6"}}
+		d.RecordProcess(cmd.Process.Pid)
+		require.NotZero(t, d.States.ProcessStartTime)
+
+		require.NoError(t, cmd.Process.Kill())
+		require.Eventually(t, func() bool {
+			zombie, err := tool.IsZombieProcess(cmd.Process.Pid)
+			return err == nil && zombie
+		}, 2*time.Second, 10*time.Millisecond)
+
+		require.NoError(t, d.WaitForExit())
+
+		// The child was already reaped by WaitForExit, so Wait returns ECHILD.
+		_, err := cmd.Process.Wait()
+		assert.Error(t, err)
+	})
+}
+
+func TestVerifiedPidConcurrentWithRecordProcess(t *testing.T) {
+	d := &Daemon{States: ConfigState{ID: "d7"}}
+	selfPid := os.Getpid()
+	d.RecordProcess(selfPid)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			d.Lock()
+			d.RecordProcess(selfPid)
+			d.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			pid, ok := d.VerifiedPid()
+			assert.True(t, ok)
+			assert.Equal(t, selfPid, pid)
+		}
+	}()
+	wg.Wait()
 }
