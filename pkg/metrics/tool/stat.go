@@ -7,6 +7,7 @@
 package tool
 
 import (
+	"bytes"
 	"os"
 	"path"
 	"strconv"
@@ -105,21 +106,29 @@ func GetProcessStartTime(pid int) (uint64, error) {
 		return 0, errors.Wrapf(err, "get process %d stat", pid)
 	}
 
-	// The comm field (2) may contain spaces and parentheses; field positions
-	// are only stable after the closing parenthesis.
-	_, after, found := strings.Cut(string(statBytes), ")")
-	fields := strings.Fields(after)
-	// `fields` starts at field 3 (state); start time is field 22.
-	if !found || len(fields) < 20 {
-		return 0, errors.Errorf("malformed stat of process %d", pid)
-	}
-
-	startTime, err := strconv.ParseUint(fields[19], 10, 64)
+	startTime, err := parseProcessStartTime(statBytes)
 	if err != nil {
 		return 0, errors.Wrapf(err, "parse start time of process %d", pid)
 	}
 
 	return startTime, nil
+}
+
+func parseProcessStartTime(statBytes []byte) (uint64, error) {
+	// The comm field (2) may contain spaces and parentheses; field positions
+	// are only stable after the last closing parenthesis.
+	idx := bytes.LastIndexByte(statBytes, ')')
+	if idx < 0 {
+		return 0, errors.New("malformed stat: missing closing parenthesis")
+	}
+
+	fields := strings.Fields(string(statBytes[idx+1:]))
+	// `fields` starts at field 3 (state); start time is field 22.
+	if len(fields) < 20 {
+		return 0, errors.New("malformed stat: too few fields")
+	}
+
+	return strconv.ParseUint(fields[19], 10, 64)
 }
 
 func GetProcessRunningState(pid int) (string, error) {

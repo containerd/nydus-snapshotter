@@ -436,7 +436,7 @@ func (m *Manager) recoverDaemons(ctx context.Context,
 
 		if m.CgroupMgr != nil {
 			if pid, ok := d.VerifiedPid(); !ok {
-				log.L.Warnf("not adding process %d to cgroup: not the recorded daemon %s process, PID may have been recycled", d.States.ProcessID, d.ID())
+				log.L.Warnf("not adding daemon %s to cgroup: process already exited or PID may have been recycled", d.ID())
 			} else if err := m.CgroupMgr.AddProc(pid); err != nil {
 				return errors.Wrapf(err, "add daemon %s to cgroup failed", d.ID())
 			}
