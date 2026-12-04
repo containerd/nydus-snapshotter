@@ -639,6 +639,7 @@ func (d *Daemon) ResetClient() {
 // RecordProcess remembers the identity of the just started daemon process:
 // its PID together with the process start time, so that later signaling can
 // tell the process apart from an unrelated one that recycled the PID.
+// Callers must hold d.Lock() when d is shared across goroutines.
 func (d *Daemon) RecordProcess(pid int) {
 	d.States.ProcessID = pid
 	startTime, err := tool.GetProcessStartTime(pid)
@@ -653,14 +654,15 @@ func (d *Daemon) RecordProcess(pid int) {
 	d.States.ProcessStartTime = startTime
 }
 
-// isRecordedProcess reports whether the process currently running with the
-// daemon's recorded PID is still the nydusd this record was created for. PIDs
-// are recycled on busy hosts, and signaling a recycled PID or adding it to a
-// cgroup hits an unrelated process. A record without a start time — persisted
-// by an older snapshotter version, or its process was gone before the start
-// time could be read — is treated as before this check existed, so such
-// daemons are still torn down.
-func (d *Daemon) isRecordedProcess() bool {
+// isRecordedProcessLocked reports whether the process currently running with
+// the daemon's recorded PID is still the nydusd this record was created for.
+// PIDs are recycled on busy hosts, and signaling a recycled PID, waiting on it,
+// or adding it to a cgroup hits an unrelated process. A record without a start
+// time — persisted by an older snapshotter version, or its process was gone
+// before the start time could be read — is treated as before this check
+// existed, so such daemons are still torn down.
+// Caller must hold d.Lock().
+func (d *Daemon) isRecordedProcessLocked() bool {
 	if d.States.ProcessStartTime == 0 {
 		return true
 	}
@@ -668,18 +670,26 @@ func (d *Daemon) isRecordedProcess() bool {
 	return err == nil && startTime == d.States.ProcessStartTime
 }
 
-// VerifiedPid returns the daemon's recorded PID after verifying that the
-// process running under it is still the nydusd this record was created for
-// (see isRecordedProcess). It reports ok=false when no PID was recorded or
-// when the PID may have been recycled by another process. Any code that acts
-// on the daemon process — signaling it, adding it to a cgroup — must use this
-// instead of reading the raw PID.
-func (d *Daemon) VerifiedPid() (pid int, ok bool) {
+// verifiedPidLocked is the lock-held implementation of VerifiedPid.
+// Caller must hold d.Lock().
+func (d *Daemon) verifiedPidLocked() (pid int, ok bool) {
 	pid = d.Pid()
-	if pid <= 0 || !d.isRecordedProcess() {
+	if pid <= 0 || !d.isRecordedProcessLocked() {
 		return 0, false
 	}
 	return pid, true
+}
+
+// VerifiedPid returns the daemon's recorded PID after verifying that the
+// process running under it is still the nydusd this record was created for
+// (see isRecordedProcessLocked). It reports ok=false when no PID was recorded,
+// the process has already exited, or the PID has been recycled by another
+// process. Any code that acts on the daemon process — signaling it, waiting on
+// it, adding it to a cgroup — must use this instead of reading the raw PID.
+func (d *Daemon) VerifiedPid() (pid int, ok bool) {
+	d.Lock()
+	defer d.Unlock()
+	return d.verifiedPidLocked()
 }
 
 func (d *Daemon) Terminate() error {
@@ -689,9 +699,9 @@ func (d *Daemon) Terminate() error {
 	defer d.Unlock()
 
 	if d.Pid() > 0 {
-		pid, ok := d.VerifiedPid()
+		pid, ok := d.verifiedPidLocked()
 		if !ok {
-			log.L.Warnf("not terminating process %d: not the recorded daemon %s process, PID may have been recycled", d.Pid(), d.ID())
+			log.L.Warnf("not terminating process %d for daemon %s: process already exited or PID may have been recycled", d.Pid(), d.ID())
 			return nil
 		}
 		p, err := os.FindProcess(pid)
@@ -719,15 +729,20 @@ func (d *Daemon) waitProcessLocked() error {
 	// If we found pid here, wait for the daemon process to exit. Pid=0 means somehow we lost
 	// the daemon pid, so that we can't wait for it, just roughly umount the mountpoint.
 	if d.Pid() > 0 {
-		p, err := os.FindProcess(d.Pid())
+		pid, ok := d.verifiedPidLocked()
+		if !ok {
+			log.L.Warnf("not waiting for process %d for daemon %s: process already exited or PID may have been recycled", d.Pid(), d.ID())
+			return nil
+		}
+		p, err := os.FindProcess(pid)
 		if err != nil {
-			return errors.Wrapf(err, "find process %d", d.Pid())
+			return errors.Wrapf(err, "find process %d", pid)
 		}
 
 		// if nydus-snapshotter restarts, it will break the relationship between nydusd and
 		// nydus-snapshotter, p.Wait() will return err, so here should exclude this case
 		if _, err = p.Wait(); err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, os.ErrProcessDone) {
-			return errors.Wrapf(err, "wait process %d", d.Pid())
+			return errors.Wrapf(err, "wait process %d", pid)
 		}
 	}
 

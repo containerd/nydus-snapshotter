@@ -105,7 +105,7 @@ func (m *Manager) StartDaemon(d *daemon.Daemon) error {
 		if m.CgroupMgr != nil {
 			pid, ok := d.VerifiedPid()
 			if !ok {
-				log.L.Warnf("not adding process %d to cgroup: not the recorded daemon %s process, PID may have been recycled", d.States.ProcessID, d.ID())
+				log.L.Warnf("not adding daemon %s to cgroup: process already exited or PID may have been recycled", d.ID())
 				return
 			}
 			if err := m.CgroupMgr.AddProc(pid); err != nil {

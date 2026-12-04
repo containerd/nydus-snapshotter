@@ -14,7 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -281,5 +283,90 @@ func TestRecordProcessResetsStaleStartTime(t *testing.T) {
 
 	assert.Equal(t, gone.Process.Pid, d.States.ProcessID)
 	assert.Zero(t, d.States.ProcessStartTime)
-	assert.True(t, d.isRecordedProcess())
+	pid, ok := d.VerifiedPid()
+	assert.True(t, ok)
+	assert.Equal(t, gone.Process.Pid, pid)
+}
+
+func TestWaitForExitOnlyWaitsForRecordedProcess(t *testing.T) {
+	t.Run("mismatched start time is not waited on", func(t *testing.T) {
+		cmd := exec.Command("sleep", "60")
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		})
+
+		d := &Daemon{States: ConfigState{ID: "d5"}}
+		d.RecordProcess(cmd.Process.Pid)
+		require.NotZero(t, d.States.ProcessStartTime)
+		d.States.ProcessStartTime++
+
+		done := make(chan error, 1)
+		go func() {
+			done <- d.WaitForExit()
+		}()
+
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("WaitForExit blocked on a child process with mismatched start time")
+		}
+
+		state, err := tool.GetProcessRunningState(cmd.Process.Pid)
+		require.NoError(t, err)
+		assert.NotEqual(t, "Z", state)
+	})
+
+	t.Run("unreaped zombie of recorded process is reaped", func(t *testing.T) {
+		cmd := exec.Command("sleep", "60")
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		})
+
+		d := &Daemon{States: ConfigState{ID: "d6"}}
+		d.RecordProcess(cmd.Process.Pid)
+		require.NotZero(t, d.States.ProcessStartTime)
+
+		require.NoError(t, cmd.Process.Kill())
+		require.Eventually(t, func() bool {
+			zombie, err := tool.IsZombieProcess(cmd.Process.Pid)
+			return err == nil && zombie
+		}, 2*time.Second, 10*time.Millisecond)
+
+		require.NoError(t, d.WaitForExit())
+
+		// The child was already reaped by WaitForExit, so Wait returns ECHILD.
+		_, err := cmd.Process.Wait()
+		assert.Error(t, err)
+	})
+}
+
+func TestVerifiedPidConcurrentWithRecordProcess(t *testing.T) {
+	d := &Daemon{States: ConfigState{ID: "d7"}}
+	selfPid := os.Getpid()
+	d.RecordProcess(selfPid)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			d.Lock()
+			d.RecordProcess(selfPid)
+			d.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			pid, ok := d.VerifiedPid()
+			assert.True(t, ok)
+			assert.Equal(t, selfPid, pid)
+		}
+	}()
+	wg.Wait()
 }
