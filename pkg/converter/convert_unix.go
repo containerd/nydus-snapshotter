@@ -826,23 +826,57 @@ func Unpack(ctx context.Context, ra content.ReaderAt, dest io.Writer, opt Unpack
 		unpackOpt.BackendConfigPath = backendConfigPath
 	}
 
-	unpackErrChan := make(chan error)
+	unpackCtx, cancelUnpack := context.WithCancel(ctx)
+	defer cancelUnpack()
+
+	unpackErrChan := make(chan error, 1)
 	go func() {
-		defer close(unpackErrChan)
-		err := tool.Unpack(unpackOpt)
+		err := tool.UnpackWithContext(unpackCtx, unpackOpt)
+		// Publish the builder result before closing the FIFO so a reader woken
+		// by the close can distinguish builder failure from destination failure.
+		unpackErrChan <- err
 		if err != nil {
-			blobFifo.Close()
-			unpackErrChan <- err
+			_ = blobFifo.Close()
 		}
 	}()
 
 	buffer := bufPool.Get().(*[]byte)
 	defer bufPool.Put(buffer)
-	if _, err := io.CopyBuffer(dest, blobFifo, *buffer); err != nil {
-		if unpackErr := <-unpackErrChan; unpackErr != nil {
+	_, copyErr := io.CopyBuffer(dest, blobFifo, *buffer)
+	if copyErr != nil {
+		// Check whether the builder already failed before canceling it.
+		var unpackErr error
+		select {
+		case unpackErr = <-unpackErrChan:
+		default:
+			cancelUnpack()
+			_ = blobFifo.Close()
+			<-unpackErrChan
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.Wrap(copyErr, "copy oci tar")
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if unpackErr != nil {
 			return errors.Wrap(unpackErr, "unpack")
 		}
-		return errors.Wrap(err, "copy oci tar")
+		return errors.Wrap(copyErr, "copy oci tar")
+	}
+
+	// Always wait for the builder to exit and check its status, even after a
+	// clean FIFO EOF, so a non-zero exit is never hidden and the child is reaped
+	// before workDir cleanup runs.
+	if unpackErr := <-unpackErrChan; unpackErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.Wrap(unpackErr, "unpack")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 
 	return nil
