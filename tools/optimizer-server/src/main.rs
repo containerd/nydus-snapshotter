@@ -8,14 +8,17 @@ use std::{
     env, ffi, fs, io,
     io::Write,
     mem,
-    os::unix::{io::AsRawFd, net::UnixStream},
+    os::unix::{
+        io::{AsFd, BorrowedFd},
+        net::UnixStream,
+    },
     path::{Path, PathBuf},
     slice,
     time::Instant,
 };
 
 use nix::{
-    poll::{poll, PollFd, PollFlags},
+    poll::{poll, PollFd, PollFlags, PollTimeout},
     sched::{setns, CloneFlags},
     sys::wait::{waitpid, WaitStatus},
     unistd::{fork, getpgid, ForkResult},
@@ -101,7 +104,7 @@ fn get_fd_path(fd: i32) -> io::Result<PathBuf> {
 
 fn set_ns(ns_path: String, flags: CloneFlags) -> Result<(), SetnsError> {
     let file = fs::File::open(Path::new(ns_path.as_str())).map_err(SetnsError::IO)?;
-    setns(file.as_raw_fd(), flags).map_err(SetnsError::Nix)
+    setns(&file, flags).map_err(SetnsError::Nix)
 }
 
 fn init_fanotify() -> Result<i32, io::Error> {
@@ -193,13 +196,15 @@ fn handle_fanotify_event(fd: i32) {
         eprintln!("failed to set SIGTERM signal handler {e:?}");
         return;
     }
+    // SAFETY: `fd` is a live fanotify file descriptor for the duration of this loop.
+    let fanotify_fd = unsafe { BorrowedFd::borrow_raw(fd) };
     let mut fds = [
-        PollFd::new(fd.as_raw_fd(), PollFlags::POLLIN),
-        PollFd::new(reader.as_raw_fd(), PollFlags::POLLIN),
+        PollFd::new(fanotify_fd, PollFlags::POLLIN),
+        PollFd::new(reader.as_fd(), PollFlags::POLLIN),
     ];
 
     loop {
-        match poll(&mut fds, -1) {
+        match poll(&mut fds, PollTimeout::NONE) {
             Ok(polled_num) => {
                 if polled_num <= 0 {
                     eprintln!("polled_num <= 0!");
