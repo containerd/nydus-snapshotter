@@ -30,7 +30,8 @@ log::info "Configuring rootful and github"
 configure::rootful "${ROOTFUL:-}"
 github::settoken '${{ secrets.GITHUB_TOKEN }}'
 
-NYDUS_VERSION="$(github::releases::latest dragonflyoss/nydus | jq -rc 'select(.tag_name != null) | .tag_name' || printf "%s" "$NYDUS_VERSION")"
+LATEST_NYDUS_VERSION="$(github::request "repos/dragonflyoss/nydus/releases?per_page=30" | jq -rc '[.[] | select(.prerelease == false and any(.assets[]?; .name | startswith("nydus-static-")))][0].tag_name // empty' || true)"
+NYDUS_VERSION="${LATEST_NYDUS_VERSION:-$NYDUS_VERSION}"
 log::info "Get latest nydus version $NYDUS_VERSION"
 
 # Build
