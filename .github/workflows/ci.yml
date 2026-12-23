@@ -116,8 +116,8 @@ jobs:
         uses: crazy-max/ghaction-setup-containerd@v3
       - name: Build
         run: |
-          # Download nydus components
-          NYDUS_VER=v$(curl -fsSL --header 'authorization: Bearer ${{ secrets.GITHUB_TOKEN }}' "https://api.github.com/repos/dragonflyoss/nydus/releases/latest" | jq -r .tag_name | sed 's/^v//')
+          # Download nydus components (latest stable v2 release shipping nydus-static tarballs)
+          NYDUS_VER=$(curl -fsSL --header 'authorization: Bearer ${{ secrets.GITHUB_TOKEN }}' "https://api.github.com/repos/dragonflyoss/nydus/releases?per_page=30" | jq -r '[.[] | select(.prerelease == false and any(.assets[]?; .name | startswith("nydus-static-")))][0].tag_name')
           wget -q https://github.com/dragonflyoss/nydus/releases/download/$NYDUS_VER/nydus-static-$NYDUS_VER-linux-amd64.tgz
           tar xzvf nydus-static-$NYDUS_VER-linux-amd64.tgz
           mkdir -p /usr/bin

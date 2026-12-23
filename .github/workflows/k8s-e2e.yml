@@ -33,6 +33,7 @@ jobs:
         env:
           AUTH_TYPE: ${{ inputs.auth-type }}
           INDEX_DETECT: ${{ inputs.index-detect }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ./tests/helpers/kind.sh
       - name: Dump logs
