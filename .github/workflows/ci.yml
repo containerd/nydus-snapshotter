@@ -59,8 +59,10 @@ jobs:
           echo "No actionable vulnerabilities (ignoring: ${ignore})."
       - name: OSV-Scanner
         run: |
-          go install github.com/google/osv-scanner/cmd/osv-scanner@v1
-          "$(go env GOPATH)/bin/osv-scanner" --config=osv-scanner.toml -r .
+          # Allow OSV-Scanner to use a newer Go toolchain without changing
+          # the toolchain used to build and test this project.
+          GOTOOLCHAIN=auto go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2
+          "$(go env GOPATH)/bin/osv-scanner" scan source --config=osv-scanner.toml -r .
   build:
     name: Build and Lint
     timeout-minutes: 10
