@@ -23,7 +23,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: govulncheck
         run: |
@@ -73,7 +73,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
@@ -96,7 +96,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: Build
         run: |
@@ -112,7 +112,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: Set up containerd
         uses: crazy-max/ghaction-setup-containerd@v3
@@ -141,7 +141,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: Build
         run: |
@@ -158,7 +158,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: Run unit tests.
         run: make cover
