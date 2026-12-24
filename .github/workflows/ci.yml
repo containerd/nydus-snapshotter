@@ -23,7 +23,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: govulncheck
         run: |
@@ -59,8 +59,10 @@ jobs:
           echo "No actionable vulnerabilities (ignoring: ${ignore})."
       - name: OSV-Scanner
         run: |
-          go install github.com/google/osv-scanner/cmd/osv-scanner@v1
-          "$(go env GOPATH)/bin/osv-scanner" --config=osv-scanner.toml -r .
+          # Allow OSV-Scanner to use a newer Go toolchain without changing
+          # the toolchain used to build and test this project.
+          GOTOOLCHAIN=auto go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2
+          "$(go env GOPATH)/bin/osv-scanner" scan source --config=osv-scanner.toml -r .
   build:
     name: Build and Lint
     timeout-minutes: 10
@@ -71,7 +73,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
@@ -94,7 +96,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: Build
         run: |
@@ -110,7 +112,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: Set up containerd
         uses: crazy-max/ghaction-setup-containerd@v3
@@ -139,7 +141,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: Build
         run: |
@@ -156,7 +158,7 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
+          go-version-file: '.go-version'
           cache-dependency-path: "go.sum"
       - name: Run unit tests.
         run: make cover

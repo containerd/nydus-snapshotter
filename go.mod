@@ -1,6 +1,6 @@
 module github.com/containerd/nydus-snapshotter
 
-go 1.26.12
+go 1.26.0
 
 require (
 	dario.cat/mergo v1.0.1
